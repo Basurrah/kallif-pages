@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin">
+<meta name="robots" content="noindex">
+<title>اربط واتساب متجرك | كلّف · Connect WhatsApp</title>
+<link rel="icon" href="kallif-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="index.html"><span class="badge"><img src="kallif-mark.svg" alt=""></span>كلّف</a>
+  <nav class="lang"><a href="#en" lang="en">English</a></nav>
+</div></header>
+
+<main class="wrap">
+  <section id="ar">
+    <h1>اربط واتساب متجرك</h1>
+    <ul>
+      <li>بتفتح لك نافذة من Meta (فيسبوك) تختار فيها نشاطك التجاري ورقم واتساب متجرك.</li>
+      <li>بعدها يقدر موظف «كلّف» يقرأ رسائل عملائك على هذا الرقم ويرد عليها، ويحوّل لك اللي يحتاجك.</li>
+      <li>تكمّل استخدام تطبيق واتساب للأعمال على نفس الرقم كالعادة، ولا ننقل محادثاتك القديمة.</li>
+    </ul>
+  </section>
+
+  <section class="en" lang="en" id="en" style="margin-top:16px;padding-top:4px">
+    <h2>Connect your store's WhatsApp</h2>
+    <ul>
+      <li>A Meta (Facebook) window opens where you pick your business and your store's WhatsApp number.</li>
+      <li>Then the Kallif employee can read customer messages on that number, reply, and hand over to you when needed.</li>
+      <li>You keep using the WhatsApp Business app on the same number as usual. Old chats are not imported.</li>
+    </ul>
+  </section>
+
+  <div class="center" style="margin-top:28px">
+    <button id="connect" class="btn" type="button" disabled>اربط واتساب متجرك<br><small lang="en" style="font-weight:400;font-size:14px">Connect your store's WhatsApp</small></button>
+    <div id="status" class="status hidden" role="status" aria-live="polite"><span id="status-ar"></span><small id="status-en" lang="en" dir="ltr"></small></div>
+    <p id="back-wrap" class="hidden"><a id="back" class="btn" href="kallif://app/wa-connected">ارجع للتطبيق<br><small lang="en" style="font-weight:400;font-size:14px">Back to the app</small></a></p>
+  </div>
+
+  <p class="muted center" style="margin-top:28px"><a href="privacy.html">سياسة الخصوصية · Privacy</a> · <a href="support.html">الدعم · Support</a></p>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---- Read and check the link parameters (no secrets live in this page) ----
+  var q = new URLSearchParams(window.location.search);
+  var state = q.get('state') || '';
+  var appId = q.get('app') || '';
+  var configId = q.get('config') || '';
+  var fn = q.get('fn') || '';
+
+  var FN_RE = /^https:\/\/[a-z0-9-]+\.supabase\.co\/functions\/v1\/wa-onboard$/;
+  var ID_RE = /^[0-9]{5,25}$/;
+  var STATE_RE = /^[A-Za-z0-9._~-]{8,512}$/;
+
+  var btn = document.getElementById('connect');
+  var statusBox = document.getElementById('status');
+  var statusAr = document.getElementById('status-ar');
+  var statusEn = document.getElementById('status-en');
+  var backWrap = document.getElementById('back-wrap');
+
+  function show(kind, ar, en) {
+    statusBox.className = 'status ' + kind;
+    statusAr.textContent = ar;      // textContent only: nothing is parsed as HTML
+    statusEn.textContent = en;
+  }
+
+  var linkOk = FN_RE.test(fn) && ID_RE.test(appId) && ID_RE.test(configId) && STATE_RE.test(state);
+  if (!linkOk) {
+    show('err', 'الرابط غير صحيح. ارجع للتطبيق واضغط «اربط الواتساب» مرة ثانية.',
+      'This link is not valid. Go back to the app and tap "Connect WhatsApp" again.');
+    return;
+  }
+
+  // ---- Flow state ----
+  var code = null;      // from FB.login (expires in 5 minutes)
+  var session = null;   // from the WA_EMBEDDED_SIGNUP message
+  var sent = false;
+  var finished = false;
+  var waitTimer = null;
+
+  // ---- Session info from Meta's popup ----
+  function fromFacebook(origin) {
+    try {
+      var host = new URL(origin).hostname;
+      return host === 'facebook.com' || host.slice(-13) === '.facebook.com';
+    } catch (e) { return false; }
+  }
+
+  window.addEventListener('message', function (event) {
+    if (!fromFacebook(event.origin)) return;
+    var msg;
+    try {
+      msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+    } catch (e) { return; }
+    if (!msg || msg.type !== 'WA_EMBEDDED_SIGNUP') return;
+
+    if (msg.event === 'FINISH' || msg.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
+      var d = msg.data || {};
+      session = {
+        waba_id: d.waba_id ? String(d.waba_id) : null,
+        phone_number_id: d.phone_number_id ? String(d.phone_number_id) : null,
+        business_id: d.business_id ? String(d.business_id) : null,
+        coexistence: msg.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'
+      };
+      trySend();
+    } else if (msg.event === 'CANCEL') {
+      if (finished) return;
+      btn.disabled = false;
+      show('err', 'أُلغي الربط. حاول مرة ثانية.', 'Cancelled. Please try again.');
+    } else if (msg.event === 'ERROR') {
+      if (finished) return;
+      btn.disabled = false;
+      // Do not show Meta's raw error data.
+      show('err', 'صار خطأ أثناء الربط. حاول مرة ثانية بعد قليل.', 'Something went wrong while connecting. Please try again shortly.');
+    }
+  });
+
+  // ---- Send to the wa-onboard function as soon as both parts are here ----
+  function trySend() {
+    if (sent || !code) return;
+    if (!session) {
+      // The code expires in 5 minutes; wait briefly for the session info only.
+      if (!waitTimer) {
+        waitTimer = setTimeout(function () {
+          if (!sent && !session) {
+            btn.disabled = false;
+            show('err', 'ما وصلتنا بيانات الرقم من Meta. حاول مرة ثانية.',
+              'We did not receive the number details from Meta. Please try again.');
+          }
+        }, 20000);
+      }
+      return;
+    }
+    sent = true;
+    if (waitTimer) clearTimeout(waitTimer);
+    show('working', 'جاري ربط رقمك…', 'Connecting your number…');
+
+    fetch(fn, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'finish',
+        state: state,
+        code: code,
+        waba_id: session.waba_id,
+        phone_number_id: session.phone_number_id,
+        business_id: session.business_id,
+        coexistence: session.coexistence
+      })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        return { ok: res.ok, body: body || {} };
+      });
+    }).then(function (r) {
+      if (r.ok && !r.body.error) {
+        finished = true;
+        if (r.body.status === 'pending') {
+          show('ok', 'تم استلام الطلب، والرقم قيد التفعيل. بنرسل لك إشعار أول ما يجهز.',
+            'Received. Your number is being activated; we will notify you when it is ready.');
+        } else {
+          show('ok', 'تم ربط واتساب متجرك بنجاح.', 'Your store\'s WhatsApp is connected.');
+        }
+        btn.classList.add('hidden');
+        backWrap.classList.remove('hidden');
+        return;
+      }
+      fail(r.body.error);
+    }).catch(function () { fail('network'); });
+  }
+
+  function fail(err) {
+    sent = false; code = null; session = null;
+    btn.disabled = false;
+    if (err === 'bad_state') {
+      btn.disabled = true;
+      show('err', 'انتهت صلاحية الرابط. ارجع للتطبيق واضغط «اربط الواتساب» مرة ثانية.',
+        'This link has expired. Go back to the app and tap "Connect WhatsApp" again.');
+    } else if (err === 'number_taken') {
+      show('err', 'هذا الرقم مربوط بحساب آخر في «كلّف». افصله من هناك أولًا أو تواصل مع الدعم.',
+        'This number is already connected to another Kallif account. Disconnect it there first, or contact support.');
+    } else if (err === 'exchange_failed') {
+      show('err', 'ما قدرنا نكمّل الربط مع Meta. حاول مرة ثانية.',
+        'We could not complete the connection with Meta. Please try again.');
+    } else {
+      show('err', 'صار خطأ. حاول مرة ثانية، وإذا تكرر تواصل مع الدعم.',
+        'Something went wrong. Please try again, and contact support if it keeps happening.');
+    }
+  }
+
+  // ---- Facebook JS SDK ----
+  window.fbAsyncInit = function () {
+    FB.init({ appId: appId, autoLogAppEvents: true, xfbml: false, version: 'v27.0' });
+    btn.disabled = false;
+  };
+
+  btn.addEventListener('click', function () {
+    if (typeof FB === 'undefined') return;
+    btn.disabled = true;
+    code = null; session = null; sent = false;
+    if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
+    show('working', 'كمّل الخطوات في نافذة Meta…', 'Finish the steps in the Meta window…');
+    FB.login(function (response) {
+      if (response && response.authResponse && response.authResponse.code) {
+        code = response.authResponse.code;
+        trySend();
+      } else if (!finished && !sent) {
+        btn.disabled = false;
+        show('err', 'أُلغي الربط. حاول مرة ثانية.', 'Cancelled. Please try again.');
+      }
+    }, {
+      config_id: configId,
+      response_type: 'code',
+      override_default_response_type: true,
+      extras: {
+        setup: {},
+        featureType: 'whatsapp_business_app_onboarding',
+        sessionInfoVersion: '3'
+      }
+    });
+  });
+
+  var s = document.createElement('script');
+  s.async = true; s.defer = true; s.crossOrigin = 'anonymous';
+  s.src = 'https://connect.facebook.net/en_US/sdk.js';
+  s.onerror = function () {
+    show('err', 'ما قدرنا نحمّل صفحة Meta. تأكد من الإنترنت وحدّث الصفحة.',
+      'Could not load Meta. Check your connection and reload the page.');
+  };
+  document.body.appendChild(s);
+})();
+</script>
+</body>
+</html>
